@@ -6,7 +6,7 @@ This is an unofficial community project. Neither Dokploy nor Orca made it or end
 
 ## What it does
 
-- **Create:** makes a Dokploy sandbox, copies the commit you start from into it over SSH, and opens it in Orca. In our tests this took about a minute, most of it Orca installing its own server files.
+- **Create:** makes a Dokploy sandbox, copies the commit you start from into it over SSH, and opens it in Orca. In our tests this took one to two minutes, most of it Orca installing its own server files.
 - **Work:** terminals and agents run in the sandbox, with a CPU and memory limit you set.
 - **Delete:** removes the sandbox with everything in it.
 
@@ -74,13 +74,15 @@ printf 'x-api-key: %s' "$(cat ~/.config/orca-dokploy-sandbox/dokploy-api-key)" |
 scripts/build-image
 ```
 
-Run it again if Dokploy's clean-up has deleted the image, or to get a newer Claude Code. To add your own tools, edit `image/Dockerfile` first.
+Run it again if Dokploy's clean-up has deleted the image, or to get a newer Claude Code. Claude Code is the only agent in the image. To add other agents or tools, edit `image/Dockerfile` first.
 
 **6. Install the plugin.**
 
 ```sh
-orca plugin install satriachandrayw/orca-dokploy-sandbox
+orca-ide plugin install satriachandrayw/orca-dokploy-sandbox
 ```
+
+On Linux, Orca's command is `orca-ide`, because `orca` is often the GNOME screen reader. If the command is missing, turn it on in Orca under Settings → General → Orca CLI. Where Orca or this README shows a command that starts with `orca`, type `orca-ide` instead. A terminal inside Orca also accepts `orca`.
 
 Orca shows what the plugin may do and prints the command that approves it. The recipe runs commands on your computer, so read it first: the readable source is in `src/`.
 
