@@ -1,0 +1,25 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "declarative",
+  "id": "dokploy-sandbox",
+  "name": "Sandboxes on Dokploy",
+  "version": "0.1.0",
+  "description": "Unofficial. Run each Orca workspace in its own disposable sandbox on your own Dokploy server: created with the workspace, deleted with it, no open port.",
+  "author": {
+    "name": "Satria Chandra",
+    "url": "https://github.com/satriachandrayw"
+  },
+  "repository": "https://github.com/satriachandrayw/orca-dokploy-sandbox",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.246"
+  },
+  "contributes": {
+    "vmRecipes": [
+      {
+        "path": "recipes/dokploy-sandbox.json"
+      }
+    ]
+  }
+}

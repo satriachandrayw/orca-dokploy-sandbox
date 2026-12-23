@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Build the sandbox image on your Dokploy server, over SSH. Run it again to update Claude Code in the image."""
+import os, subprocess, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+sys.dont_write_bytecode = True
+from sandbox import SSH, config
+
+c = config()
+print(f"building {c['image']} on {c['serverSsh']}, about 2 minutes the first time", flush=True)
+tar = subprocess.Popen(["tar", "-C", os.path.join(ROOT, "image"), "-cf", "-", "."], stdout=subprocess.PIPE)
+sys.exit(subprocess.run([*SSH, c["serverSsh"], f"docker build -q -t {c['image']} -"], stdin=tar.stdout).returncode)

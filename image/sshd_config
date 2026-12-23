@@ -1,0 +1,14 @@
+# Used as: sshd -i -f /etc/ssh/sshd_config_orca   (one process per connection, uid 1000)
+HostKey /home/node/.orca-ssh/host_ed25519
+PidFile none
+StrictModes no
+UsePAM no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthorizedKeysFile /home/node/.orca-ssh/authorized_keys
+AllowTcpForwarding yes
+AllowStreamLocalForwarding yes
+X11Forwarding no
+PrintMotd no
+AcceptEnv LANG LC_*
+Subsystem sftp internal-sftp

@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Pack src/ into recipes/dokploy-sandbox.json, as readable source. With --check: fail if it is out of date.
+
+Orca gives a recipe command neither the plugin's folder nor settings, so each command carries the whole program.
+"""
+import json, os, shlex, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, "recipes/dokploy-sandbox.json")
+LIMIT = 32 * 1024  # Orca's limit per command
+
+
+def read(path):
+    with open(os.path.join(ROOT, path)) as f:
+        return f.read()
+
+
+source = read("src/sandbox.py") + "\n\n" + read("src/recipe.py")
+compile(source, "recipe", "exec")
+command = f"export SANDBOX_SOURCE={shlex.quote(source)}; exec python3 -c \"$SANDBOX_SOURCE\" "
+size = len((command + "destroy").encode())
+if size > LIMIT:
+    sys.exit(f"the command is {size} bytes, over Orca's limit of {LIMIT}")
+text = json.dumps({"schemaVersion": 1, "id": "dokploy-sandbox", "name": "Dokploy sandbox",
+                   "description": "A new sandbox on your own Dokploy server for each workspace, deleted with it. "
+                                  "Needs python3, ssh and the settings described in the README.",
+                   "checkoutMode": "provisioned-root", "create": command + "create", "destroy": command + "destroy"},
+                  indent=2) + "\n"
+if "--check" in sys.argv:
+    sys.exit(0 if os.path.exists(OUT) and read("recipes/dokploy-sandbox.json") == text else "run scripts/build-recipe")
+os.makedirs(os.path.dirname(OUT), exist_ok=True)
+with open(OUT, "w") as f:
+    f.write(text)
+print(f"{OUT}: {size} of {LIMIT} bytes per command")

@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Let a bot start Orca workers in a Dokploy sandbox. This is a separate tool, not part of the plugin's recipe.
+
+  orca-worker-sandbox up     <name>                 create a sandbox, run an Orca server in it, pair it
+  orca-worker-sandbox repo   <name> <path> [--ref main] [--setup "npm ci"] [--unattended]
+                                                    copy a local repository in and add it as a project
+  orca-worker-sandbox claude <name>                 send the Claude login set as claudeLogin (also after a restart)
+  orca-worker-sandbox fetch  <name> <path> <branch> bring a finished branch back; nothing is pushed
+  orca-worker-sandbox status <name>
+  orca-worker-sandbox down   <name>                 unpair and delete the sandbox with everything in it
+
+Then: orca orchestration worker-start --on <name> --worktree new-child --repo id:<id> --agent claude ...
+
+Use it when your Orca runs without the desktop app (`orca serve`), where plugins and recipes are not
+available. Linux x64 only: the server files this computer runs are copied into the sandbox. Settings and
+secrets are the same as the plugin's.
+"""
+import argparse, json, os, re, socket, subprocess, sys, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+sys.dont_write_bytecode = True
+from sandbox import HOME, SSH, Box, config, log, run
+
+ORCA = os.environ.get("ORCA_CLI_COMMAND") or os.path.join(HOME, ".config/orca/cli/bin/orca")
+
+
+def orca(*args, check=True):
+    r = run([ORCA, *args, "--json"], check=False)
+    try:
+        d = json.loads(r.stdout)
+    except ValueError:
+        d = {"ok": False, "error": (r.stderr or r.stdout)[-400:]}
+    if check and not d.get("ok"):
+        sys.exit(f"orca {args[0]} {args[1]} failed: {d.get('error')}")
+    return d
+
+
+def server_files():
+    """The Orca server this computer runs, so both ends have the same version."""
+    try:
+        with open(os.path.join(HOME, ".config/orca/cli/bin/orca")) as f:
+            text = f.read()
+        version = re.search(r"linux-x64-glibc/(0[^/]+)/out/cli", text).group(1)
+        node = re.search(r"linux-x64-glibc/(runtimes/node-[0-9a-f]+)/bin/node", text).group(1)
+    except (OSError, AttributeError):
+        sys.exit("no Orca server files found in ~/.config/orca: this tool needs Orca started with `orca serve`")
+    return os.path.join(HOME, ".config/orca/orcad-artifacts/linux-x64-glibc"), version, node
+
+
+def keeper(box):
+    box.start_keeper([sys.executable, os.path.abspath(__file__), "keep", box.name])
+
+
+def up(a, c):
+    root, version, node = server_files()
+    box, done = Box(a.name), False
+    try:
+        box.create(c)
+        tar = subprocess.Popen(["tar", "-C", root, "-czf", "-", version, node], stdout=subprocess.PIPE)
+        box.sh("mkdir -p ~/.orca-server && tar -C ~/.orca-server -xzf -", stdin=tar.stdout)
+        if tar.wait():
+            sys.exit("packing the Orca server files failed")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        code = box.sh(
+            f"umask 077; mkdir -p ~/.orca-data; cd ~; ORCA_USER_DATA_PATH=~/.orca-data ORCA_USER_DATA=~/.orca-data "
+            f"setsid nohup ~/.orca-server/{node}/bin/node ~/.orca-server/{version}/orcad-server.js --bind 127.0.0.1 "
+            f"--port {port} --pairing-address ws://127.0.0.1:{port} > ~/.orca-data/serve.out 2>&1 < /dev/null & "
+            "for i in $(seq 1 60); do grep -oE 'orca://pair[^ ]+' ~/.orca-data/serve.out && exit 0; sleep 0.5; done; "
+            "tail -5 ~/.orca-data/serve.out >&2; exit 1").stdout.split()[0]
+        box.save(port=port)
+        keeper(box)
+        for _ in range(40):
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            time.sleep(0.5)
+        orca("environment", "add", "--name", a.name, "--pairing-code", code)
+        box.sh("sed -i 's#orca://pair[^ ]*#(removed)#' ~/.orca-data/serve.out")
+        done = True
+    finally:
+        if not done and box.st:
+            log("failed, deleting the sandbox")
+            orca("environment", "rm", "--environment", a.name, check=False)
+            box.remove(c)
+    print(f"paired as {a.name}")
+
+
+def repo(a, c):
+    box = Box(a.name).load()
+    path = box.send_repo(os.path.abspath(a.path), a.ref, "main")
+    if a.setup:
+        r = box.sh(f"cd {path} && {a.setup}", check=False)
+        if r.returncode:
+            sys.exit(f"setup failed: {(r.stderr or r.stdout).strip()[-800:]}")
+        log("setup done")
+    if a.unattended:
+        box.claude_config({"hasCompletedOnboarding": True, "projects": {path: {"hasTrustDialogAccepted": True}}},
+                          {"skipDangerousModePermissionPrompt": True})
+    rid = orca("repo", "add", "--environment", a.name, "--path", path)["result"]["repo"]["id"]
+    print(f"orca orchestration worker-start --on {a.name} --worktree new-child --repo id:{rid} --base-branch main "
+          "--agent claude --name <branch> --spec-file <file>")
+
+
+def claude(a, c):
+    box = Box(a.name).load()
+    if c["claudeLogin"] == "none":
+        log("claudeLogin is none: only the connection is restored")
+    box.claude_login(c["claudeLogin"])
+    keeper(box)
+
+
+def fetch(a, c):
+    box = Box(a.name).load()
+    if a.branch in ("main", "master") or run(["git", "check-ref-format", "--branch", a.branch], check=False).returncode:
+        sys.exit("give the name of the finished work branch")
+    folder = a.folder or os.path.basename(os.path.realpath(a.path))
+    # No "+": an existing local branch of that name only ever moves forward.
+    run(["git", "-C", a.path, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "--no-write-fetch-head",
+         f"{box.host}:{folder}", f"refs/heads/{a.branch}:refs/heads/{a.branch}"],
+        env={**os.environ, "GIT_SSH_COMMAND": f"ssh -F {box.dir}/ssh_config"})
+    print(run(["git", "-C", a.path, "log", "--stat", "--format=%h %an: %s", "-5", a.branch, "--not", "--remotes"]).stdout.strip())
+
+
+def status(a, c):
+    box = Box(a.name).load()
+    print(f"deleted by Dokploy in {max(0, box.st['deadline'] - time.time()) / 3600:.1f} h")
+    print("reachable:", box.sh("true", check=False).returncode == 0)
+    print("Orca answers:", bool(orca("worktree", "list", "--environment", a.name, check=False).get("ok")))
+    print("Claude login:", box.st.get("claude", "none"))
+
+
+def down(a, c):
+    box = Box(a.name).load()
+    orca("environment", "rm", "--environment", a.name, check=False)
+    box.remove(c)
+    print("deleted")
+
+
+def keep(a, c):
+    Box(a.name).keep()
+
+
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+sub = p.add_subparsers(dest="cmd", required=True, metavar="command")
+for f in (up, repo, claude, fetch, status, down, keep):
+    s = sub.add_parser(f.__name__)
+    s.set_defaults(fn=f)
+    s.add_argument("name")
+    if f in (repo, fetch):
+        s.add_argument("path")
+    if f is fetch:
+        s.add_argument("branch")
+        s.add_argument("--folder", help="folder in the sandbox, if the local one has another name")
+    if f is repo:
+        s.add_argument("--ref", default="HEAD", help="commit or branch to copy (default HEAD); it becomes main there")
+        s.add_argument("--setup", default="", help="command to run in the copy, such as an install")
+        s.add_argument("--unattended", action="store_true",
+                       help="answer Claude Code's trust question for this repository and its notice about working "
+                            "without permission prompts; only for a repository you trust")
+args = p.parse_args()
+args.fn(args, config())
